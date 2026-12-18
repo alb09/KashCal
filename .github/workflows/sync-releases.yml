@@ -1,7 +1,7 @@
 name: Sync Releases
 on:
   schedule:
-    - cron: '*/30 * * * *'
+    - cron: '0 5 * * *'  # daily at 05:00 UTC, fallback after the upstream sync
   workflow_dispatch:
     inputs:
       initial_sync:
