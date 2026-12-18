@@ -30,6 +30,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalDensity
@@ -38,9 +40,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableMap
@@ -71,6 +75,7 @@ import org.onekash.kashcal.ui.shared.ClippedTitle
 import org.onekash.kashcal.ui.shared.Zoomed
 import org.onekash.kashcal.ui.shared.pinchZoom
 import org.onekash.kashcal.ui.util.DayPagerUtils
+import org.onekash.kashcal.ui.util.SelectedDay
 import org.onekash.kashcal.util.DateTimeUtils
 import java.util.Calendar as JavaCalendar
 
@@ -90,7 +95,7 @@ internal fun MonthFullPage(
     month: Int,
     selectedDate: Long,
     monthEventsMap: ImmutableMap<Int, ImmutableList<DisplayEvent>>,
-    onDateSelected: (Long) -> Unit,
+    onDayTap: (dayCode: Int, tapTimeMs: Long) -> Unit,
     firstDayOfWeek: Int,
     showWeekNumbers: Boolean,
     showEventEmojis: Boolean,
@@ -99,6 +104,7 @@ internal fun MonthFullPage(
     zoom: Float,
     onZoomChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
+    showGridLines: Boolean = false,
 ) {
     val scrollDonor = rememberScrollableState { 0f }
     Column(
@@ -114,7 +120,7 @@ internal fun MonthFullPage(
             month = month,
             selectedDate = selectedDate,
             monthEventsMap = monthEventsMap,
-            onDateSelected = onDateSelected,
+            onDayTap = onDayTap,
             firstDayOfWeekPref = firstDayOfWeek,
             showWeekNumbers = showWeekNumbers,
             showEventEmojis = showEventEmojis,
@@ -122,6 +128,7 @@ internal fun MonthFullPage(
             todayDayCode = todayDayCode,
             modifier = Modifier.weight(1f),
             zoom = zoom,
+            showGridLines = showGridLines,
         )
     }
 }
@@ -139,7 +146,8 @@ internal fun MonthFullPage(
  * selected day's.
  *
  * @param monthEventsMap events keyed by dayCode (YYYYMMDD), from HomeViewModel.monthEvents.
- * @param onDateSelected called with the day as epoch millis when any part of its cell is tapped.
+ * @param onDayTap called when any part of a cell is tapped, with the cell's day code (the day to
+ *   select) and [tapTimeMsForCell]'s value (the day sheet's).
  * @param nowMs the clock reading past events are judged against.
  * @param todayDayCode today's day code, for the today strip and past days.
  * @param zoom scale of everything drawn in a cell; the week-number column doesn't scale.
@@ -150,7 +158,7 @@ internal fun FullHeightMonthGrid(
     month: Int,
     selectedDate: Long,
     monthEventsMap: ImmutableMap<Int, ImmutableList<DisplayEvent>>,
-    onDateSelected: (Long) -> Unit,
+    onDayTap: (dayCode: Int, tapTimeMs: Long) -> Unit,
     firstDayOfWeekPref: Int,
     showWeekNumbers: Boolean,
     showEventEmojis: Boolean,
@@ -158,17 +166,14 @@ internal fun FullHeightMonthGrid(
     todayDayCode: Int,
     modifier: Modifier = Modifier,
     zoom: Float = 1f,
+    showGridLines: Boolean = false,
 ) {
     val monthGrid = remember(year, month, firstDayOfWeekPref) {
         MonthGrid.compute(year, month, firstDayOfWeekPref)
     }
 
-    val selectedCal = remember(selectedDate) {
-        JavaCalendar.getInstance().apply { timeInMillis = selectedDate }
-    }
-    val selectedDay = selectedCal.get(JavaCalendar.DAY_OF_MONTH)
-    val selectedInThisMonth = selectedCal.get(JavaCalendar.MONTH) == month &&
-        selectedCal.get(JavaCalendar.YEAR) == year
+    // selectedDate is a device-zone midnight that HomeViewModel moves on a zone change.
+    val selectedDayCode = remember(selectedDate) { DayPagerUtils.msToDayCode(selectedDate) }
 
     val visibleWeeks = remember(monthGrid) {
         monthGrid.weeks.filter { row ->
@@ -177,7 +182,7 @@ internal fun FullHeightMonthGrid(
     }
 
     Column(modifier = modifier.padding(horizontal = 8.dp)) {
-        visibleWeeks.forEach { row ->
+        visibleWeeks.forEachIndexed { rowIndex, row ->
             val weekDayCodes = remember(row, year, month) {
                 row.map { MonthGrid.computeDayCodeForCell(it, year, month) }
             }
@@ -203,13 +208,12 @@ internal fun FullHeightMonthGrid(
                     monthEventsMap = monthEventsMap,
                     nowMs = nowMs,
                     todayDayCode = todayDayCode,
-                    isSelected = { cell ->
-                        cell.position == MonthGrid.DayPosition.MonthDate && selectedInThisMonth &&
-                            cell.dayOfMonth == selectedDay
-                    },
+                    selectedDayCode = selectedDayCode,
                     showEventEmojis = showEventEmojis,
                     zoom = zoom,
-                    onDateSelected = onDateSelected,
+                    onDayTap = onDayTap,
+                    showGridLines = showGridLines,
+                    isLastRow = rowIndex == visibleWeeks.lastIndex,
                     modifier = Modifier.weight(1f).fillMaxHeight(),
                 )
             }
@@ -230,13 +234,18 @@ private fun WeekRow(
     monthEventsMap: ImmutableMap<Int, ImmutableList<DisplayEvent>>,
     nowMs: Long,
     todayDayCode: Int,
-    isSelected: (MonthGrid.DayCell) -> Boolean,
+    selectedDayCode: Int,
     showEventEmojis: Boolean,
     zoom: Float,
-    onDateSelected: (Long) -> Unit,
+    onDayTap: (dayCode: Int, tapTimeMs: Long) -> Unit,
     modifier: Modifier = Modifier,
+    showGridLines: Boolean = false,
+    isLastRow: Boolean = false,
 ) {
     val showDayLabel = stringResource(R.string.cd_planner_show_day_events)
+    val lineColor = MaterialTheme.colorScheme.outlineVariant
+    // Read before Zoomed, which scales the density: zoom scales the content, not the lines.
+    val lineWidthPx = with(LocalDensity.current) { GRID_LINE_WIDTH.toPx() }
     BoxWithConstraints(modifier = modifier) {
         // Read before Zoomed: the row's height in real pixels, which zoom doesn't change.
         val rowPx = if (constraints.hasBoundedHeight) constraints.maxHeight else null
@@ -254,6 +263,7 @@ private fun WeekRow(
             }
             val isInMonth = { col: Int -> row[col].position == MonthGrid.DayPosition.MonthDate }
             val isToday = { col: Int -> isInMonth(col) && weekDayCodes[col] == todayDayCode }
+            val isSelected = { col: Int -> SelectedDay.isSelectedCell(row[col].position, weekDayCodes[col], selectedDayCode) }
             val descriptions = rememberDayDescriptions(render, row, weekDayCodes, monthEventsMap, todayDayCode, showEventEmojis)
 
             // The tap targets, drawn first, under rows that have no pointer input: every tap
@@ -265,9 +275,25 @@ private fun WeekRow(
                             .weight(1f)
                             .fillMaxHeight()
                             .testTag("month_cell_${weekDayCodes[col]}")
-                            .semantics { contentDescription = descriptions[col] }
+                            .then(
+                                if (showGridLines) {
+                                    Modifier.cellGridLines(
+                                        color = lineColor,
+                                        widthPx = lineWidthPx,
+                                        drawEnd = col == row.lastIndex,
+                                        drawBottom = isLastRow,
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .semantics {
+                                contentDescription = descriptions[col]
+                                // Only this month's days can be selected; padding days say nothing.
+                                if (isInMonth(col)) selected = isSelected(col)
+                            }
                             .clickable(onClickLabel = showDayLabel) {
-                                onDateSelected(timeMsForCell(cell, year, month))
+                                onDayTap(weekDayCodes[col], tapTimeMsForCell(cell, year, month))
                             },
                     )
                 }
@@ -286,7 +312,7 @@ private fun WeekRow(
                             DayHeaderCell(
                                 cell = cell,
                                 isToday = isToday(col),
-                                isSelected = isSelected(cell),
+                                isSelected = isSelected(col),
                                 isInOutDate = !isInMonth(col),
                                 isPastDay = isInMonth(col) && weekDayCodes[col] < todayDayCode,
                                 modifier = Modifier.weight(1f).fillMaxHeight(),
@@ -650,7 +676,13 @@ private fun EventSnippetSlot(
     }
 }
 
-private fun timeMsForCell(cell: MonthGrid.DayCell, gridYear: Int, gridMonth: Int): Long {
+/**
+ * Returns [cell]'s day at the current time of day, built with java.util.Calendar: the day sheet
+ * shows it and its "+" passes it to the event form, which reads the start hour with Calendar, so
+ * this value and that read change together. The selection takes the cell's day code instead
+ * ([SelectedDay]).
+ */
+private fun tapTimeMsForCell(cell: MonthGrid.DayCell, gridYear: Int, gridMonth: Int): Long {
     val (clickYear, clickMonth) = when (cell.position) {
         MonthGrid.DayPosition.MonthDate -> gridYear to gridMonth
         MonthGrid.DayPosition.InDate ->
@@ -663,8 +695,34 @@ private fun timeMsForCell(cell: MonthGrid.DayCell, gridYear: Int, gridMonth: Int
     }.timeInMillis
 }
 
+/**
+ * Draws a day cell's start and top edges behind it, plus its end and bottom edges when
+ * [drawEnd] and [drawBottom] say it closes the grid.
+ *
+ * Each cell draws from its own bounds, which layout rounds to whole pixels, so a line sits on
+ * the edge the user sees. Lines are inset by half [widthPx] to stay inside the cell: the next
+ * cell and the next week row draw after this one, and a line centred on the shared edge would
+ * spill into a cell that has already drawn its events.
+ */
+private fun Modifier.cellGridLines(color: Color, widthPx: Float, drawEnd: Boolean, drawBottom: Boolean) =
+    drawBehind {
+        val half = widthPx / 2
+        val startX = if (layoutDirection == LayoutDirection.Ltr) half else size.width - half
+        val endX = size.width - startX
+        drawLine(color, Offset(startX, 0f), Offset(startX, size.height), widthPx)
+        drawLine(color, Offset(0f, half), Offset(size.width, half), widthPx)
+        if (drawEnd) drawLine(color, Offset(endX, 0f), Offset(endX, size.height), widthPx)
+        if (drawBottom) {
+            val y = size.height - half
+            drawLine(color, Offset(0f, y), Offset(size.width, y), widthPx)
+        }
+    }
+
 private val SPAN_CORNER = 4.dp
 private val SPAN_SHAPE = RoundedCornerShape(SPAN_CORNER)
+
+/** Thickness of the optional grid lines; the week view's lines are this thick too. */
+private val GRID_LINE_WIDTH = 0.5.dp
 private val STRIPE_SHAPE = RoundedCornerShape(1.dp)
 
 // The date strip is labelMedium's line plus this above and below; a slot is labelSmall's line

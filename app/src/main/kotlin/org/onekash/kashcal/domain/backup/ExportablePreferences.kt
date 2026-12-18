@@ -21,10 +21,12 @@ object ExportablePreferences {
     private val KIND_BY_KEY: Map<String, PrefKind> = mapOf(
         PreferencesKeys.FIRST_DAY_OF_WEEK.name to PrefKind.INT,
         PreferencesKeys.SHOW_WEEK_NUMBERS.name to PrefKind.BOOL,
+        PreferencesKeys.SHOW_MONTH_FULL_GRID_LINES.name to PrefKind.BOOL,
         PreferencesKeys.AGENDA_WEEK_BAR_EXPANDED.name to PrefKind.BOOL,
         PreferencesKeys.DAY_WEEK_BAR_EXPANDED.name to PrefKind.BOOL,
         PreferencesKeys.ALL_DAY_ROWS_EXPANDED.name to PrefKind.BOOL,
         PreferencesKeys.TAGS_ABOVE_NOTES.name to PrefKind.BOOL,
+        PreferencesKeys.RECENT_TIME_ZONES.name to PrefKind.STRING,
         PreferencesKeys.SHOW_DECLINED_EVENTS.name to PrefKind.BOOL,
         PreferencesKeys.SHOW_MULTIDAY_TIMED_IN_ALLDAY_STRIP.name to PrefKind.BOOL,
         PreferencesKeys.DEFAULT_EVENT_DURATION.name to PrefKind.INT,
@@ -68,6 +70,7 @@ object ExportablePreferences {
         // Calendar view
         PreferencesKeys.FIRST_DAY_OF_WEEK,
         PreferencesKeys.SHOW_WEEK_NUMBERS,
+        PreferencesKeys.SHOW_MONTH_FULL_GRID_LINES,
         // Agenda week bar expanded/collapsed: a persistent display choice, so it's exported.
         PreferencesKeys.AGENDA_WEEK_BAR_EXPANDED,
         // Day view week-strip date picker expanded/collapsed: a persistent display choice.
@@ -75,6 +78,8 @@ object ExportablePreferences {
         // All-day strip expanded/collapsed in the time-grid views: a persistent display choice.
         PreferencesKeys.ALL_DAY_ROWS_EXPANDED,
         PreferencesKeys.TAGS_ABOVE_NOTES,
+        // Zone ids are portable across devices; unreadable ones are dropped on read.
+        PreferencesKeys.RECENT_TIME_ZONES,
         PreferencesKeys.SHOW_DECLINED_EVENTS,
         // Whether multi-day timed events show in the all-day strip: a persistent display choice.
         PreferencesKeys.SHOW_MULTIDAY_TIMED_IN_ALLDAY_STRIP,
@@ -125,8 +130,8 @@ object ExportablePreferences {
     ).also {
         // Bump this and the matching ExportablePreferencesTest assertion together
         // whenever a key is added to or removed from KEYS above.
-        require(it.size == 43) {
-            "KEYS size drifted; expected 43 allowed keys but got ${it.size}. Update ExportablePreferencesTest expectations too."
+        require(it.size == 45) {
+            "KEYS size drifted; expected 45 allowed keys but got ${it.size}. Update ExportablePreferencesTest expectations too."
         }
     }
 
@@ -144,6 +149,7 @@ object ExportablePreferences {
         PreferencesKeys.CONTACT_BIRTHDAYS_LAST_SYNC.name,
         PreferencesKeys.CONTACT_ANNIVERSARIES_LAST_SYNC.name,
         PreferencesKeys.NOTIFICATION_PERMISSION_DENIED_COUNT.name,
+        PreferencesKeys.NOTIFICATION_ASK_DONE.name,
         // Set when a background contact sync hit a revoked WRITE_CONTACTS; drives a re-grant
         // banner on this device
         PreferencesKeys.CONTACT_SYNC_PERMISSION_NEEDED.name,
@@ -155,12 +161,15 @@ object ExportablePreferences {
         PreferencesKeys.REMINDER_MIGRATION_VERSION.name,
         PreferencesKeys.PARSER_VERSION.name,
         PreferencesKeys.ICLOUD_URL_MIGRATION_COMPLETED.name,
+        PreferencesKeys.UTC_SERIES_ZONE_REPAIRED.name,
+        PreferencesKeys.FEED_VALIDATORS_CLEARED_FOR_UTC_SERIES.name,
         // Onboarding flags
         PreferencesKeys.ONBOARDING_COMPLETED.name,
         PreferencesKeys.SHOWN_LOCAL_CALENDAR_INTRO.name,
         PreferencesKeys.SHOWN_SHARE_CARD_TOOLTIP.name,
-        PreferencesKeys.ONBOARDING_DISMISSED.name,
         PreferencesKeys.LAST_WHATSNEW_VERSION_SHOWN.name,
+        // A restore at worst shows the year recap once more
+        PreferencesKeys.LAST_RECAP_YEAR_SHOWN.name,
         // Permission-banner dismissal, tied to this device's contacts permission
         PreferencesKeys.CONTACT_SUGGESTIONS_DECLINED.name,
         // App lock: tied to this device's enrolled biometric or screen lock, so each device

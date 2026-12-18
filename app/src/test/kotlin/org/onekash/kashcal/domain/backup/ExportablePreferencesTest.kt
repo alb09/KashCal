@@ -12,8 +12,20 @@ import org.onekash.kashcal.data.preferences.PreferencesKeys
 class ExportablePreferencesTest {
 
     @Test
-    fun `allow list contains exactly 43 keys`() {
-        assertEquals(43, ExportablePreferences.KEYS.size)
+    fun `allow list contains exactly 45 keys`() {
+        assertEquals(45, ExportablePreferences.KEYS.size)
+    }
+
+    @Test
+    fun `recent time zones are backed up`() {
+        assertTrue(ExportablePreferences.KEYS.any { it.name == PreferencesKeys.RECENT_TIME_ZONES.name })
+        assertFalse(ExportablePreferences.EXCLUDED_KEY_NAMES.contains(PreferencesKeys.RECENT_TIME_ZONES.name))
+    }
+
+    @Test
+    fun `the full month grid lines switch is backed up`() {
+        assertTrue(ExportablePreferences.KEYS.any { it.name == PreferencesKeys.SHOW_MONTH_FULL_GRID_LINES.name })
+        assertFalse(ExportablePreferences.EXCLUDED_KEY_NAMES.contains(PreferencesKeys.SHOW_MONTH_FULL_GRID_LINES.name))
     }
 
     @Test
@@ -41,8 +53,8 @@ class ExportablePreferencesTest {
     }
 
     @Test
-    fun `exclude list contains exactly 28 key names`() {
-        assertEquals(28, ExportablePreferences.EXCLUDED_KEY_NAMES.size)
+    fun `exclude list contains exactly 31 key names`() {
+        assertEquals(31, ExportablePreferences.EXCLUDED_KEY_NAMES.size)
     }
 
     @Test
@@ -171,8 +183,8 @@ class ExportablePreferencesTest {
             PreferencesKeys.PARSER_VERSION,
             PreferencesKeys.ICLOUD_URL_MIGRATION_COMPLETED,
             PreferencesKeys.ONBOARDING_COMPLETED,
+            PreferencesKeys.NOTIFICATION_ASK_DONE,
             PreferencesKeys.SHOWN_LOCAL_CALENDAR_INTRO,
-            PreferencesKeys.ONBOARDING_DISMISSED,
         )
         mustBeExcluded.forEach { key ->
             assertTrue(

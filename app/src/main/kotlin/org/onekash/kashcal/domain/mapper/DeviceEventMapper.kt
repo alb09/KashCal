@@ -3,6 +3,7 @@ package org.onekash.kashcal.domain.mapper
 import android.provider.CalendarContract
 import android.util.Log
 import org.onekash.kashcal.data.calendar_provider.DeviceEvent
+import org.onekash.kashcal.data.calendar_provider.readExdate
 import org.onekash.kashcal.data.contacts.ContactEventUtils
 import org.onekash.kashcal.data.db.entity.Event
 import org.onekash.kashcal.ui.components.EventFormState
@@ -125,9 +126,9 @@ private fun mapReminders(reminders: List<Int>): Pair<List<Int>, Int> {
  * Maps a device event to a synthetic Room [Event] for ICS export.
  *
  * The [Event] is never persisted. It feeds
- * [org.onekash.kashcal.sync.parser.icaldav.IcsPatcher.serialize] or
- * [org.onekash.kashcal.sync.parser.icaldav.IcsPatcher.serializeWithExceptions], so device
- * events export through the same serialization as Room events.
+ * [org.onekash.kashcal.util.IcsExporter.exportDeviceEvent], which writes it as Room events are
+ * written, in the zone the device calendar holds
+ * ([org.onekash.kashcal.util.IcsExporter.serializeDeviceEvent]).
  *
  * - UID is `device-{masterId}@kashcal` with `masterId = originalId ?: id`, so an exception
  *   shares its master's UID as RFC 5545 requires.
@@ -136,6 +137,9 @@ private fun mapReminders(reminders: List<Int>): Pair<List<Int>, Int> {
  * - STATUS maps through [statusIntToString]; STATUS_CANCELED keeps cancelled occurrences on
  *   export.
  * - AVAILABILITY maps through [availabilityIntToTransp].
+ * - EXDATE becomes the epoch-millisecond list an [Event] holds ([exportExdate]). RDATE is
+ *   copied as stored, but the ICS mapper reads only epoch milliseconds: a stamp with a time
+ *   is dropped and a `yyyyMMdd` date is misread as milliseconds, giving a 1970 date.
  * - [reminderMinutes] are minutes before start (fetched separately, e.g. by
  *   [org.onekash.kashcal.data.calendar_provider.CalendarProviderRepository.getRemindersForEvents]),
  *   mapped to ISO durations by [ContactEventUtils.minutesToIsoDuration].
@@ -158,7 +162,7 @@ fun DeviceEvent.toExportEvent(reminderMinutes: List<Int> = emptyList()): Event {
         classification = "PUBLIC",
         rrule = if (originalId != null) null else rrule,
         rdate = rdate,
-        exdate = exdate,
+        exdate = exportExdate(),
         originalEventId = originalId,
         originalInstanceTime = originalInstanceTime,
         reminders = reminderMinutes.takeIf { it.isNotEmpty() }
@@ -169,6 +173,18 @@ fun DeviceEvent.toExportEvent(reminderMinutes: List<Int> = emptyList()): Event {
         createdAt = now,
         updatedAt = now
     )
+}
+
+/**
+ * Returns [DeviceEvent.exdate] as the epoch-millisecond list an [Event] holds. Stamps
+ * [readExdate] can't read are dropped and logged.
+ */
+private fun DeviceEvent.exportExdate(): String? {
+    val stored = exdate?.takeIf { it.isNotBlank() } ?: return null
+    val stamps = readExdate(stored, isAllDay)
+    val unreadable = stamps.filter { it.instant == null }.map { it.text }
+    if (unreadable.isNotEmpty()) Log.w(TAG, "Export of event $id drops EXDATE stamps it can't read: $unreadable")
+    return stamps.mapNotNull { it.instant }.takeIf { it.isNotEmpty() }?.joinToString(",")
 }
 
 /**

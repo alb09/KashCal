@@ -96,10 +96,11 @@ class SqliteCalendarProviderInstancesTest {
         dtend: Long? = null,
         // UTC by default so weekly steps are exact; the zone tests pass a real zone.
         timezone: String = "UTC",
+        exdate: String? = null,
     ): Long = provider.insertRow(
         SqliteCalendarProvider.EVENTS,
         Events.CALENDAR_ID to CAL, Events.TITLE to "Standup", Events.DTSTART to start, Events.DTEND to dtend,
-        Events.DURATION to duration, Events.RRULE to rrule,
+        Events.DURATION to duration, Events.RRULE to rrule, Events.EXDATE to exdate,
         Events.EVENT_TIMEZONE to if (allDay) "UTC" else timezone, Events.ALL_DAY to if (allDay) 1 else 0,
         Events._SYNC_ID to syncId, Events.DELETED to if (deleted) 1 else 0, Events.STATUS to status,
     )
@@ -377,6 +378,217 @@ class SqliteCalendarProviderInstancesTest {
         assertNull(SqliteCalendarProvider.parsePlatformDuration("1H"))
     }
 
+    // ---- EXDATE ----
+    // The platform expands a series without the instants its EXDATE names, once an app update
+    // carrying DTSTART and RRULE has made it re-expand (emulator API 37, 2026-12-01: an update
+    // with EXDATE, DTSTART and RRULE hid only that occurrence; EXDATE alone left it showing,
+    // which the app write contract refuses).
+
+    @Test
+    fun `a UTC EXDATE drops the occurrence that starts at that instant`() {
+        val id = series(exdate = "20240312T150000Z")
+
+        assertEquals(listOf(T0, T0 + 2 * WEEK), viewRows(T0 - DAY, T0 + 3 * WEEK).filter { it.first == id }.map { it.second })
+    }
+
+    @Test
+    fun `a date EXDATE drops that day of an all-day series`() {
+        val id = series(start = DAY0, duration = "P1D", allDay = true, exdate = "20240312")
+
+        assertEquals(listOf(DAY0, DAY0 + 2 * WEEK), viewRows(DAY0 - DAY, DAY0 + 3 * WEEK).filter { it.first == id }.map { it.second })
+    }
+
+    @Test
+    fun `an EXDATE behind a zone prefix names that wall time in that zone`() {
+        // T0 is 16:00 in Berlin (UTC+1 until the 31 March change).
+        val id = series(timezone = "Europe/Berlin", exdate = "Europe/Berlin;20240312T160000")
+
+        assertEquals(listOf(T0, T0 + 2 * WEEK), viewRows(T0 - DAY, T0 + 3 * WEEK).filter { it.first == id }.map { it.second })
+    }
+
+    @Test
+    fun `an EXDATE list drops every listed occurrence and ignores an entry that names none`() {
+        val id = series(rrule = "FREQ=WEEKLY;COUNT=4", exdate = "20240312T150000Z,20240319T150000Z,20240313T150000Z")
+
+        assertEquals(listOf(T0, T0 + 3 * WEEK), viewRows(T0 - DAY, T0 + 4 * WEEK).filter { it.first == id }.map { it.second })
+    }
+
+    @Test
+    fun `an EXDATE list split over lines is read like a comma-separated one`() {
+        val id = series(rrule = "FREQ=WEEKLY;COUNT=4", exdate = "20240312T150000Z\n20240319T150000Z")
+
+        assertEquals(listOf(T0, T0 + 3 * WEEK), viewRows(T0 - DAY, T0 + 4 * WEEK).filter { it.first == id }.map { it.second })
+    }
+
+    // RecurrenceSet.parseRecurrenceDates (frameworks/opt/calendar) reads a local stamp without
+    // a prefix in UTC and takes the whole prefix as a java.util.TimeZone id, which is GMT when
+    // the id is unknown (Time.java:104-112). A stamp it can't parse throws, which makes
+    // CalendarInstancesHelper skip the series (CalendarInstancesHelper.java:263-268).
+
+    @Test
+    fun `a local EXDATE stamp without a prefix names that time in UTC`() {
+        val id = series(timezone = "Europe/Berlin", exdate = "20240312T150000")
+
+        assertEquals(listOf(T0, T0 + 2 * WEEK), viewRows(T0 - DAY, T0 + 3 * WEEK).filter { it.first == id }.map { it.second })
+    }
+
+    @Test
+    fun `an EXDATE stamp that doesn't parse drops the whole series`() {
+        val id = series(exdate = "20240312T150000Z,garbage")
+
+        assertTrue(viewRows(T0 - DAY, T0 + 3 * WEEK).none { it.first == id })
+    }
+
+    @Test
+    fun `an EXDATE prefix that isn't a zone id reads its stamps in GMT`() {
+        val id = series(exdate = "TZID=Europe/Berlin;20240312T150000")
+
+        assertEquals(listOf(T0, T0 + 2 * WEEK), viewRows(T0 - DAY, T0 + 3 * WEEK).filter { it.first == id }.map { it.second })
+    }
+
+    @Test
+    fun `an EXDATE stamp with a space drops the whole series`() {
+        val id = series(exdate = "20240312T150000Z, 20240319T150000Z")
+
+        assertTrue(viewRows(T0 - DAY, T0 + 3 * WEEK).none { it.first == id })
+    }
+
+    @Test
+    fun `an EXDATE date behind a zone prefix names midnight in that zone`() {
+        val id = series(start = DAY0, duration = "P1D", allDay = true, exdate = "America/New_York;20240312")
+
+        // 2024-03-12T04:00Z is no all-day occurrence, so every day still shows.
+        assertEquals(
+            listOf(DAY0, DAY0 + WEEK, DAY0 + 2 * WEEK),
+            viewRows(DAY0 - DAY, DAY0 + 3 * WEEK).filter { it.first == id }.map { it.second },
+        )
+    }
+
+    // ---- an exception of a series without a sync id ----
+    // CalendarInstancesHelper.java:769-794 deletes the series' instances by ORIGINAL_ID when
+    // neither row has a sync id, and its re-expansion links exceptions by sync id only
+    // (:180, :243, :361). Emulator API 37, 2026-12-01: a LOCAL weekly series went from 9
+    // occurrences to none after one such insert, a synced one lost only that occurrence, a
+    // later sync id write changed nothing, and an update carrying DTSTART and RRULE brought
+    // the series back. Deleting any series or exception row also brings it back: the platform
+    // then clears the whole instance range and the next read re-expands every series from its
+    // stored row (CalendarProvider2.java:3512-3519, MetaData.java:226-240).
+
+    private fun insertAppException(masterId: Long) = context.contentResolver.insert(
+        Events.CONTENT_URI,
+        appEventValues(
+            Events.ORIGINAL_ID to masterId, Events.ORIGINAL_INSTANCE_TIME to T0 + WEEK,
+            Events.STATUS to Events.STATUS_CANCELED,
+        ),
+    )!!
+
+    private fun occurrencesOf(id: Long) = viewRows(T0 - DAY, T0 + 3 * WEEK).filter { it.first == id }.map { it.second }
+
+    @Test
+    fun `an app's exception of a series without a sync id drops every occurrence of the series`() {
+        val master = series(syncId = null)
+
+        insertAppException(master)
+
+        assertEquals(emptyList<Long>(), occurrencesOf(master))
+    }
+
+    @Test
+    fun `an app's exception of a synced series drops only the occurrence it names`() {
+        val master = series(syncId = "series-1")
+
+        insertAppException(master)
+
+        assertEquals(listOf(T0, T0 + 2 * WEEK), occurrencesOf(master))
+    }
+
+    @Test
+    fun `a sync id written after the exception doesn't bring the series back`() {
+        val master = series(syncId = null)
+        insertAppException(master)
+
+        context.contentResolver.update(syncAdapterUri(eventUri(master)), values(Events._SYNC_ID to "series-1"), null, null)
+
+        assertEquals(emptyList<Long>(), occurrencesOf(master))
+    }
+
+    @Test
+    fun `an update of the series carrying DTSTART and RRULE brings it back`() {
+        val master = series(syncId = null)
+        insertAppException(master)
+
+        context.contentResolver.update(
+            eventUri(master),
+            values(
+                Events.DTSTART to T0, Events.RRULE to "FREQ=WEEKLY;COUNT=3", Events.DURATION to "PT1H",
+                Events.EVENT_TIMEZONE to "UTC",
+            ),
+            null, null,
+        )
+
+        // Fully expanded, the exception without a sync id hides nothing.
+        assertEquals(listOf(T0, T0 + WEEK, T0 + 2 * WEEK), occurrencesOf(master))
+    }
+
+    @Test
+    fun `deleting the exception row brings the series back`() {
+        val master = series(syncId = null)
+        val exceptionUri = insertAppException(master)
+
+        context.contentResolver.delete(exceptionUri, null, null)
+
+        assertEquals(listOf(T0, T0 + WEEK, T0 + 2 * WEEK), occurrencesOf(master))
+    }
+
+    @Test
+    fun `deleting another series' exception row brings a dropped series back`() {
+        val dropped = series(syncId = null)
+        insertAppException(dropped)
+        val other = series(rrule = "FREQ=DAILY;COUNT=2", syncId = "other-1")
+        val otherException = exception(other, originalTime = T0 + DAY, originalSyncId = "other-1")
+
+        context.contentResolver.delete(eventUri(otherException), null, null)
+
+        assertEquals(listOf(T0, T0 + WEEK, T0 + 2 * WEEK), occurrencesOf(dropped))
+    }
+
+    @Test
+    fun `deleting another series brings a dropped series back`() {
+        val dropped = series(syncId = null)
+        insertAppException(dropped)
+        val other = series(rrule = "FREQ=DAILY;COUNT=2", syncId = null)
+
+        context.contentResolver.delete(eventUri(other), null, null)
+
+        assertEquals(listOf(T0, T0 + WEEK, T0 + 2 * WEEK), occurrencesOf(dropped))
+    }
+
+    @Test
+    fun `a sync adapter's delete of an exception row brings a dropped series back`() {
+        val dropped = series(syncId = null)
+        insertAppException(dropped)
+        val other = series(rrule = "FREQ=DAILY;COUNT=2", syncId = "other-1")
+        val otherException = exception(other, originalTime = T0 + DAY, originalSyncId = "other-1")
+
+        context.contentResolver.delete(syncAdapterUri(eventUri(otherException)), null, null)
+
+        assertEquals(listOf(T0, T0 + WEEK, T0 + 2 * WEEK), occurrencesOf(dropped))
+    }
+
+    @Test
+    fun `an app's delete of a synced exception row, which only marks it deleted, brings a dropped series back`() {
+        val dropped = series(syncId = null)
+        insertAppException(dropped)
+        val other = series(rrule = "FREQ=DAILY;COUNT=2", syncId = "other-1")
+        val otherException = exception(other, originalTime = T0 + DAY, originalSyncId = "other-1")
+        provider.updateRow(SqliteCalendarProvider.EVENTS, otherException, Events._SYNC_ID to "other-1-exception")
+
+        context.contentResolver.delete(eventUri(otherException), null, null)
+
+        assertEquals("1", provider.rows(SqliteCalendarProvider.EVENTS).single { it[Events._ID] == otherException.toString() }[Events.DELETED])
+        assertEquals(listOf(T0, T0 + WEEK, T0 + 2 * WEEK), occurrencesOf(dropped))
+    }
+
     // ---- self attendee status and alarms ----
 
     @Test
@@ -493,11 +705,79 @@ class SqliteCalendarProviderInstancesTest {
     }
 
     @Test
-    fun `search folds case for ASCII letters only, as SQLite does`() = runTest {
-        oneOff(title = "Überblick")
+    fun `search folds case for every letter, as the Android 17 provider does`() = runTest {
+        oneOff(title = "Ärzte-Termin")
+        oneOff(title = "Врач")
+        oneOff(title = "Other")
 
-        assertEquals(listOf("Überblick"), repo.searchInstances("berblick", DAY_START, DAY_END, setOf(CAL)).map { it.title })
-        assertTrue(repo.searchInstances("überblick", DAY_START, DAY_END, setOf(CAL)).isEmpty())
+        assertEquals(listOf("Ärzte-Termin"), repo.searchInstances("ärzte", DAY_START, DAY_END, setOf(CAL)).map { it.title })
+        assertEquals(listOf("Врач"), repo.searchInstances("врач", DAY_START, DAY_END, setOf(CAL)).map { it.title })
+        assertEquals(listOf("Врач"), repo.searchInstances("ВРАЧ", DAY_START, DAY_END, setOf(CAL)).map { it.title })
+    }
+
+    @Test
+    fun `search does not fold accents`() = runTest {
+        oneOff(title = "Café Nero")
+
+        assertTrue(repo.searchInstances("cafe", DAY_START, DAY_END, setOf(CAL)).isEmpty())
+        assertEquals(listOf("Café Nero"), repo.searchInstances("café", DAY_START, DAY_END, setOf(CAL)).map { it.title })
+        assertEquals(listOf("Café Nero"), repo.searchInstances("CAFÉ", DAY_START, DAY_END, setOf(CAL)).map { it.title })
+    }
+
+    @Test
+    fun `the view applies an event id selection the way the platform view does`() {
+        // The platform's events view has no event_id column of its own, so the name is not
+        // ambiguous in an Instances selection (CalendarProvider2 instance projection map).
+        val kept = oneOff(title = "Kept")
+        oneOff(title = "Other")
+        val series = series()
+
+        val rows = viewRows(T0 - DAY, T0 + 30 * DAY, "${Instances.EVENT_ID} IN ($kept, $series)")
+
+        assertEquals(setOf(kept, series), rows.map { it.first }.toSet())
+        assertEquals(1 + 3, rows.size)
+    }
+
+    @Test
+    fun `search treats the escape character literally`() = runTest {
+        oneOff(title = "Room #4")
+        oneOff(title = "Room 4")
+
+        assertEquals(listOf("Room #4"), repo.searchInstances("#4", DAY_START, DAY_END, setOf(CAL)).map { it.title })
+    }
+
+    @Test
+    fun `search uses simple case folding, so dotless i does not match i`() = runTest {
+        oneOff(title = "Kırmızı")
+        oneOff(title = "Kirmizi")
+
+        assertEquals(listOf("Kirmizi"), repo.searchInstances("kirmizi", DAY_START, DAY_END, setOf(CAL)).map { it.title })
+        assertEquals(listOf("Kırmızı"), repo.searchInstances("kırmızı", DAY_START, DAY_END, setOf(CAL)).map { it.title })
+    }
+
+    @Test
+    fun `search leaves out a calendar hidden in Android's own settings`() = runTest {
+        provider.seedCalendar(HIDDEN_CAL, accountName = OWNER, displayName = "Hidden", color = CAL_COLOR, visible = false)
+        oneOff(title = "Dentist shown")
+        oneOff(title = "Dentist hidden", calendar = HIDDEN_CAL)
+
+        assertEquals(listOf("Dentist shown"), repo.searchInstances("dentist", DAY_START, DAY_END, setOf(CAL, HIDDEN_CAL)).map { it.title })
+    }
+
+    @Test
+    fun `guests of several events are read in one batch by event`() = runTest {
+        val first = oneOff(title = "Review")
+        val second = oneOff(title = "Checkup")
+        val none = oneOff(title = "Alone")
+        provider.insertRow(SqliteCalendarProvider.ATTENDEES, Attendees.EVENT_ID to first, Attendees.ATTENDEE_EMAIL to "ana@example.test", Attendees.ATTENDEE_NAME to "Ana Lima")
+        provider.insertRow(SqliteCalendarProvider.ATTENDEES, Attendees.EVENT_ID to second, Attendees.ATTENDEE_EMAIL to "amara@example.test", Attendees.ATTENDEE_NAME to "Dr. Amara Lee")
+        provider.insertRow(SqliteCalendarProvider.ATTENDEES, Attendees.EVENT_ID to second, Attendees.ATTENDEE_EMAIL to "bo@example.test", Attendees.ATTENDEE_NAME to null)
+
+        val byEvent = repo.getAttendeesForEvents(listOf(first, second, none, first))
+
+        assertEquals(setOf(first, second), byEvent.keys)
+        assertEquals(listOf("Ana Lima"), byEvent.getValue(first).map { it.name })
+        assertEquals(listOf("amara@example.test", "bo@example.test"), byEvent.getValue(second).map { it.email })
     }
 
     @Test

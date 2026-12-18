@@ -1,7 +1,6 @@
 package org.onekash.kashcal.domain.reader
 
 import android.content.Context
-import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -20,8 +19,11 @@ import org.onekash.kashcal.data.db.entity.Calendar
 import org.onekash.kashcal.data.db.entity.Event
 import org.onekash.kashcal.data.db.entity.SyncStatus
 import org.onekash.kashcal.domain.generator.OccurrenceGenerator
+import org.onekash.kashcal.domain.meeting.meetingDisplay
 import org.onekash.kashcal.domain.model.AccountProvider
+import org.onekash.kashcal.domain.model.DisplayEvent
 import org.onekash.kashcal.testutil.TestDataStoreFactory
+import org.onekash.kashcal.testutil.TestDatabases
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.time.LocalDate
@@ -34,7 +36,6 @@ import java.time.ZoneId
  * - master and exception lookups
  * - calendar reads, filtering by provider, and the one write, [EventReader.setCalendarVisibility]
  * - occurrence queries by range and day, with hidden calendars excluded
- * - search by title and location, case-insensitive
  * - pending-sync and sync-error events, and event counts
  */
 @RunWith(RobolectricTestRunner::class)
@@ -53,7 +54,7 @@ class EventReaderTest {
     @Before
     fun setup() {
         val context: Context = ApplicationProvider.getApplicationContext()
-        database = Room.inMemoryDatabaseBuilder(context, KashCalDatabase::class.java)
+        database = TestDatabases.inMemory(context)
             .allowMainThreadQueries()
             .build()
 
@@ -416,38 +417,6 @@ class EventReaderTest {
         assertFalse(hasEvents)
     }
 
-    // ==================== Search Tests ====================
-
-    @Test
-    fun `searchEvents finds events by title`() = runTest {
-        createEvent(title = "Important Meeting")
-        createEvent(title = "Doctor Appointment")
-        createEvent(title = "Another Meeting")
-
-        val results = eventReader.searchEvents("Meeting")
-
-        assertEquals(2, results.size)
-    }
-
-    @Test
-    fun `searchEvents finds events by location`() = runTest {
-        val event = createEvent(title = "Conference")
-        database.eventsDao().update(event.copy(location = "Room 101"))
-
-        val results = eventReader.searchEvents("Room")
-
-        assertEquals(1, results.size)
-    }
-
-    @Test
-    fun `searchEvents is case insensitive`() = runTest {
-        createEvent(title = "IMPORTANT MEETING")
-
-        val results = eventReader.searchEvents("important")
-
-        assertEquals(1, results.size)
-    }
-
     // ==================== Sync Status Tests ====================
 
     @Test
@@ -500,4 +469,45 @@ class EventReaderTest {
         assertEquals(1, localCount)
     }
 
+    // ==================== Meeting links ====================
+
+    @Test
+    fun `an exception occurrence resolves its own meeting link, not the series'`() = runTest {
+        val start = System.currentTimeMillis()
+        val master = Event(
+            id = 0,
+            uid = "meeting-series",
+            calendarId = iCloudCalendarId,
+            title = "Standup",
+            location = "https://teams.microsoft.com/l/meetup-join/19%3ameeting_x%40thread.v2/0",
+            startTs = start,
+            endTs = start + 1800000,
+            dtstamp = start,
+            rrule = "FREQ=DAILY;COUNT=3",
+        )
+        val masterId = database.eventsDao().insert(master)
+        occurrenceGenerator.generateOccurrences(master.copy(id = masterId), start - 86400000L, start + 86400000L * 5)
+
+        val movedTs = start + 86400000L
+        val exception = Event(
+            id = 0,
+            uid = master.uid,
+            calendarId = iCloudCalendarId,
+            title = "Standup",
+            location = "https://zoom.us/j/123456789",
+            startTs = movedTs,
+            endTs = movedTs + 1800000,
+            dtstamp = start,
+            originalEventId = masterId,
+            originalInstanceTime = movedTs,
+        )
+        val exceptionId = database.eventsDao().insert(exception)
+        occurrenceGenerator.linkException(masterId, movedTs, exceptionId)
+
+        val names = eventReader.getOccurrencesWithEventsInRange(start - 1, start + 86400000L * 3)
+            .sortedBy { it.occurrence.startTs }
+            .map { DisplayEvent.Room(it.event, it.occurrence, it.calendar).meetingDisplay().link?.platformName }
+
+        assertEquals(listOf("Microsoft Teams", "Zoom", "Microsoft Teams"), names)
+    }
 }

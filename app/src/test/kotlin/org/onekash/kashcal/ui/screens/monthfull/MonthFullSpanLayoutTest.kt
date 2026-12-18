@@ -9,6 +9,8 @@ import org.onekash.kashcal.data.db.entity.Calendar
 import org.onekash.kashcal.data.db.entity.Event
 import org.onekash.kashcal.data.db.entity.Occurrence
 import org.onekash.kashcal.domain.model.DisplayEvent
+import org.onekash.kashcal.ui.components.DEEMPHASIZED_ALPHA
+import java.time.ZoneOffset
 
 class MonthFullSpanLayoutTest {
 
@@ -33,14 +35,23 @@ class MonthFullSpanLayoutTest {
         eventColor: Int? = null,
         occStartTs: Long = 1_700_000_000_000L + id * 1000,
     ): DisplayEvent.Room {
+        // A timed event's days come from its instants, so put it on [startDay] at 09:00 UTC plus
+        // the sub-hour part of [occStartTs] (which orders events) and end it on [endDay]. All-day
+        // events keep their stored codes and take [occStartTs] as is.
+        val start = if (isAllDay) occStartTs else utcMidnight(startDay) + 9 * HOUR + occStartTs % HOUR
+        val end = when {
+            isAllDay -> occStartTs + HOUR
+            endDay > startDay -> utcMidnight(endDay) + 10 * HOUR
+            else -> start + HOUR
+        }
         val event = Event(
             id = id,
             uid = "uid-$id",
             calendarId = 10L,
             title = "E$id",
-            startTs = occStartTs,
-            endTs = occStartTs + 3_600_000L,
-            dtstamp = occStartTs,
+            startTs = start,
+            endTs = end,
+            dtstamp = start,
             isAllDay = isAllDay,
             transp = transp,
             color = eventColor,
@@ -49,13 +60,19 @@ class MonthFullSpanLayoutTest {
             id = 1000L + id,
             eventId = id,
             calendarId = 10L,
-            startTs = occStartTs,
-            endTs = occStartTs + 3_600_000L,
+            startTs = start,
+            endTs = end,
             startDay = startDay,
             endDay = endDay,
         )
-        return DisplayEvent.Room(event, occ, cal)
+        return DisplayEvent.Room(event, occ, cal, zone = ZoneOffset.UTC)
     }
+
+    private fun utcMidnight(dayCode: Int): Long =
+        java.time.LocalDate.of(dayCode / 10000, dayCode / 100 % 100, dayCode % 100)
+            .atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+
+    private val HOUR = 3_600_000L
 
     /** Sun..Sat dayCodes for the week of 2026-03-08. */
     private val weekSunToSat = listOf(20260308, 20260309, 20260310, 20260311, 20260312, 20260313, 20260314)
@@ -930,17 +947,25 @@ class MonthFullSpanLayoutTest {
     @Test
     fun `an event fades when past, declined or cancelled and more outside the month`() {
         assertEquals(1f, monthEventAlpha(isOutDate = false, isPast = false, isDeclined = false, isCancelled = false))
-        assertEquals(0.5f, monthEventAlpha(isOutDate = false, isPast = true, isDeclined = false, isCancelled = false))
-        assertEquals(0.5f, monthEventAlpha(isOutDate = false, isPast = false, isDeclined = true, isCancelled = false))
-        assertEquals(0.5f, monthEventAlpha(isOutDate = false, isPast = false, isDeclined = false, isCancelled = true))
+        assertEquals(DEEMPHASIZED_ALPHA, monthEventAlpha(isOutDate = false, isPast = true, isDeclined = false, isCancelled = false))
+        assertEquals(DEEMPHASIZED_ALPHA, monthEventAlpha(isOutDate = false, isPast = false, isDeclined = true, isCancelled = false))
+        assertEquals(DEEMPHASIZED_ALPHA, monthEventAlpha(isOutDate = false, isPast = false, isDeclined = false, isCancelled = true))
         assertEquals(0.4f, monthEventAlpha(isOutDate = true, isPast = false, isDeclined = false, isCancelled = false))
         assertEquals(0.4f, monthEventAlpha(isOutDate = true, isPast = true, isDeclined = true, isCancelled = false))
     }
 
     @Test
+    fun `an out-of-month event stays fainter than a dimmed in-month event`() {
+        assertTrue(
+            monthEventAlpha(isOutDate = true, isPast = false, isDeclined = false, isCancelled = false) <
+                monthEventAlpha(isOutDate = false, isPast = true, isDeclined = false, isCancelled = false),
+        )
+    }
+
+    @Test
     fun `a past date number fades unless it is the selected day`() {
         assertEquals(1f, monthDateNumberAlpha(isPastDay = false, isSelected = false))
-        assertEquals(0.6f, monthDateNumberAlpha(isPastDay = true, isSelected = false))
+        assertEquals(DEEMPHASIZED_ALPHA, monthDateNumberAlpha(isPastDay = true, isSelected = false))
         assertEquals(1f, monthDateNumberAlpha(isPastDay = true, isSelected = true))
     }
 }

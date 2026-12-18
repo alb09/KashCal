@@ -9,10 +9,12 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.onekash.kashcal.testutil.ARABIC_DIGITS
 import org.onekash.kashcal.ui.shared.formatReminderShort
 import org.robolectric.RobolectricTestRunner
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.Locale
 
 /**
  * Tests [DateTimeUtils] and [formatReminderShort].
@@ -26,6 +28,13 @@ import java.time.ZoneId
 class DateTimeUtilsTest {
 
     private val resources: Resources = ApplicationProvider.getApplicationContext<Context>().resources
+
+    @Test
+    fun `formatYear writes the locale's digits without grouping`() {
+        assertEquals("2026", DateTimeUtils.formatYear(2026, Locale.US))
+        assertEquals("12026", DateTimeUtils.formatYear(12026, Locale.US))
+        assertEquals("\u0662\u0660\u0662\u0666", DateTimeUtils.formatYear(2026, Locale.forLanguageTag(ARABIC_DIGITS)))
+    }
 
     // ==================== All-day Dates Read in UTC ====================
 
@@ -764,14 +773,14 @@ class DateTimeUtilsTest {
         assertEquals("5m", formatReminderShort(5, resources = resources))
         assertEquals("15m", formatReminderShort(15, resources = resources))
         assertEquals("1h", formatReminderShort(60, resources = resources))
-        assertEquals("9AM", formatReminderShort(540, resources = resources))
+        assertEquals("9h", formatReminderShort(540, resources = resources))
         assertEquals("1d", formatReminderShort(1440, resources = resources))
         assertEquals("1w", formatReminderShort(10080, resources = resources))
     }
 
     @Test
-    fun `formatReminderShort unknown value shows minutes`() {
-        assertEquals("999m", formatReminderShort(999, resources = resources))
+    fun `formatReminderShort unknown value shows hours and minutes`() {
+        assertEquals("16h 39m", formatReminderShort(999, resources = resources))
     }
 
     @Test
@@ -787,13 +796,13 @@ class DateTimeUtilsTest {
     }
 
     @Test
-    fun `formatReminderShort 540 use24Hour true returns 09 colon 00`() {
-        assertEquals("09:00", formatReminderShort(540, use24Hour = true, resources = resources))
+    fun `formatReminderShort timed 540 use24Hour true returns 9h`() {
+        assertEquals("9h", formatReminderShort(540, use24Hour = true, resources = resources))
     }
 
     @Test
-    fun `formatReminderShort 540 use24Hour false returns 9AM`() {
-        assertEquals("9AM", formatReminderShort(540, use24Hour = false, resources = resources))
+    fun `formatReminderShort timed 540 use24Hour false returns 9h`() {
+        assertEquals("9h", formatReminderShort(540, use24Hour = false, resources = resources))
     }
 
     // ==================== Format Sync Interval Tests ====================

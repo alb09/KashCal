@@ -38,8 +38,9 @@ import org.robolectric.annotation.Config
  * imported copy is compared with the original through the same reads the app uses.
  *
  * Runs with the app's merged manifest and a plain Application. The share URI the exporter hands
- * out isn't covered: under Robolectric the file provider can't map the temporary cache directory,
- * so the test reads the file the exporter wrote.
+ * out isn't covered: whether the file provider maps this test's cache directory depends on test
+ * order, so the test reads the file the exporter wrote (see
+ * [org.onekash.kashcal.testutil.resetFileProviderCache]).
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
@@ -62,9 +63,9 @@ class DeviceIcsRoundTripTest {
         val exceptions = export.exceptions.map { it.toExportEvent(export.remindersById[it.id].orEmpty()) }
         val sharedDir = File(f.context.cacheDir, "shared")
         sharedDir.deleteRecursively()
-        val result = IcsExporter().exportEvent(f.context, master, exceptions)
+        val result = IcsExporter().exportDeviceEvent(f.context, master, exceptions)
         // The exporter writes the file, then asks the file provider for a share URI, which
-        // fails here (see the class doc); the written file is what a share would send.
+        // can fail here (see the class doc); the written file is what a share would send.
         result.exceptionOrNull()?.let { e ->
             assertTrue("unexpected export failure: $e", e.message.orEmpty().contains("Failed to find configured root"))
         }
@@ -195,6 +196,20 @@ class DeviceIcsRoundTripTest {
     }
 
     @Test
+    fun `an exported series without a sync id carries a deleted occurrence as an EXDATE`() = runTest {
+        // Its deletion lives in the series' EXDATE, not in a cancelled exception row.
+        val id = create(f.draft(title = "Standup", rrule = "FREQ=WEEKLY;BYDAY=TU;COUNT=4", startTs = T0, endTs = T0 + HOUR, reminders = listOf(10)))
+        f.writer.deleteSingleOccurrence(id, occ(1), isAllDay = false).getOrThrow()
+
+        val ics = exportIcs(id)
+
+        val exdateLines = ics.replace(Regex("\r?\n[ \t]"), "").lines().filter { it.startsWith("EXDATE") }
+        assertEquals(1, exdateLines.size)
+        val series = IcsParserService.parseForImport(ics)!!.events.single { it.rrule != null }
+        assertEquals(listOf(occ(1)), series.exdate!!.split(",").map { it.toLong() })
+    }
+
+    @Test
     fun `a series with a deleted occurrence adds no event for the deletion`() = runTest {
         val id = create(f.draft(title = "Standup", rrule = "FREQ=WEEKLY;BYDAY=TU;COUNT=4", startTs = T0, endTs = T0 + HOUR, reminders = listOf(10)))
         f.markSynced(id, "series-$id")
@@ -231,5 +246,26 @@ class DeviceIcsRoundTripTest {
         assertEquals(listOf(DEFAULT_TIMED_REMINDER), byTitle.getValue("Call").reminders)
         assertEquals(listOf(DEFAULT_ALL_DAY_REMINDER), byTitle.getValue("Holiday").reminders)
         assertEquals(T0, byTitle.getValue("Call").startTs)
+    }
+
+    // ---- multi-day all-day series (#444) ----
+
+    @Test
+    fun `a repeating multi-day all-day file imports over all its days`() = runTest {
+        // DATE-valued DTSTART and DTEND (exclusive, RFC 5545 section 3.6.1), as the app's own
+        // export and other calendar apps write an all-day range.
+        val ics = listOf(
+            "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Example//Test//EN",
+            "BEGIN:VEVENT", "UID:trip-series@example.test", "DTSTAMP:20261121T000000Z",
+            "DTSTART;VALUE=DATE:20270129", "DTEND;VALUE=DATE:20270201",
+            "RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=FR;COUNT=3", "SUMMARY:Trip",
+            "END:VEVENT", "END:VCALENDAR",
+        ).joinToString("\r\n", postfix = "\r\n")
+
+        assertEquals(1, importIcs(ics))
+
+        val shown = occurrences(LOCAL_CAL, startDay = 20270125, endDay = 20270331)
+        assertEquals(listOf(20270129 to 20270131, 20270212 to 20270214, 20270226 to 20270228), shown.map { it.startDay to it.endDay })
+        assertEquals("P3D", f.eventRow(shown.first().eventId)!![android.provider.CalendarContract.Events.DURATION])
     }
 }

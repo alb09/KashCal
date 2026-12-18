@@ -16,6 +16,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -23,6 +24,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import org.onekash.kashcal.domain.meeting.resolveMeetingDisplay
 import org.onekash.kashcal.domain.reader.PendingInvitation
 import org.onekash.kashcal.ui.components.attendees.AttendeeStatus
 import org.onekash.kashcal.ui.components.attendees.RsvpCards
@@ -51,7 +53,7 @@ fun InvitationCard(
         todayLabel = todayLabel,
         tomorrowLabel = tomorrowLabel
     )
-    val timeLabel = if (invitation.event.isAllDay) {
+    val timeLabel = if (invitation.isAllDay) {
         allDayLabel
     } else {
         WeekViewUtils.formatTimeRange(
@@ -90,7 +92,7 @@ fun InvitationCard(
             }
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = invitation.event.title,
+                text = invitation.title,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 2,
@@ -105,7 +107,9 @@ fun InvitationCard(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            val location = invitation.event.location?.takeIf { it.isNotBlank() }
+            val location = remember(invitation) {
+                resolveMeetingDisplay(invitation.location, invitation.url, invitation.description).compactText()
+            }
             if (location != null) {
                 Text(
                     text = location,
@@ -118,7 +122,7 @@ fun InvitationCard(
             Spacer(modifier = Modifier.height(12.dp))
             RsvpCards(
                 currentUserPartstat = AttendeeStatus.NeedsAction,
-                onRsvp = { status -> onRsvp(invitation.event.id, status) },
+                onRsvp = { status -> onRsvp(invitation.eventId, status) },
                 modifier = Modifier.fillMaxWidth(),
             )
         }
